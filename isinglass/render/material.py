@@ -24,7 +24,7 @@ def render_material(
         x = torch.linspace(0.0, 1.0, W, device=device)
         Y, X = torch.meshgrid(y, x, indexing="ij")
 
-        u = 0.03 + 0.10 * (1.0 - Y)
+        u = 0.0125 + 0.10 * (1.0 - Y)
         # level, x, y, sigma, amplitude
         blobs = (
             (0.62, 0.18, 0.24, 0.26, 0.26),

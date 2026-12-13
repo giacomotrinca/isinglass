@@ -1,7 +1,7 @@
 """Generate the README hero from a real 64x64 Isinglass run.
 
-The lattice in the hero is not decoration: it is a small RFIM ground state
-drawn as domain-wall paths. Regenerate with::
+The lattice in the hero is not decoration: it is a small thermal RFIM
+configuration drawn as domain-wall paths. Regenerate with::
 
     python tools/make_hero.py
 """

@@ -106,10 +106,10 @@ def render_texture(
         else:
             focal = torch.zeros((H, W), device=device)
         warm_mix = (up_share * focal).clamp(0.0, 1.0)
-        cold = palette.sample(0.060 + 0.045 * mist + 0.030 * fine)
-        warm = palette.sample(0.380 + 0.120 * focal + 0.080 * mist + 0.060 * fine)
-        cold = cold * (0.90 + 0.20 * fine2).unsqueeze(-1)
-        warm = warm * (0.74 + 0.52 * fine2).unsqueeze(-1)
+        cold = palette.sample(0.034 + 0.045 * mist + 0.030 * fine)
+        warm = palette.sample(0.331 + 0.120 * focal + 0.080 * mist + 0.060 * fine)
+        cold = cold * (0.83 + 0.20 * fine2).unsqueeze(-1)
+        warm = warm * (0.56 + 0.52 * fine2).unsqueeze(-1)
         base = cold * (1.0 - warm_mix).unsqueeze(-1) + warm * warm_mix.unsqueeze(-1)
 
         heat = (
@@ -119,7 +119,7 @@ def render_texture(
             + 0.050 * act
             + 0.080 * glow
         ).clamp(0.0, 1.0)
-        heat = (heat * (0.78 + 0.44 * spark)).clamp(0.0, 1.0) ** 1.45
+        heat = (heat * (0.63 + 0.44 * spark)).clamp(0.0, 1.0) ** 1.45
         wall_color = palette.sample(0.760 + 0.160 * core + 0.100 * junction + 0.040 * act)
         color = base * (1.0 - heat).unsqueeze(-1) + wall_color * heat.unsqueeze(-1)
 

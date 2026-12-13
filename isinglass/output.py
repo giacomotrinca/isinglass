@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pickle
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +23,8 @@ from PIL import Image, ImageDraw
 from ._paths import ensure_dir
 
 FORMATS = ("png", "webp")
+# Allowlisting one global needs torch >= 2.5; older versions still load new states.
+_safe_globals = getattr(torch.serialization, "safe_globals", None)
 _SAFE = re.compile(r"[^a-z0-9]+")
 
 
@@ -70,14 +74,15 @@ def build_paths(
 
     if exact is not None:
         image = Path(exact).expanduser()
-        stem = image.with_suffix("")
+        # Only strip a real image extension: "f.v1" and "f.v2" are two names.
+        stem = image.stem if image.suffix.lower().lstrip(".") in FORMATS else image.name
         return RunPaths(
             root=image.parent,
             run_dir=image.parent,
             image=image,
-            meta=stem.with_suffix(".json"),
-            state=stem.with_suffix(".pt"),
-            preview=stem.with_suffix(".preview.webp"),
+            meta=image.with_name(f"{stem}.json"),
+            state=image.with_name(f"{stem}.pt"),
+            preview=image.with_name(f"{stem}.preview.webp"),
             exact=True,
         )
 
@@ -170,8 +175,19 @@ def save_state(s: torch.Tensor, activity: torch.Tensor, meta: dict, path: Path) 
 
 
 def load_state(path: Path) -> tuple[torch.Tensor, torch.Tensor, dict]:
-    data = torch.load(path, map_location="cpu", weights_only=False)
-    return data["s"], data["activity"], data.get("meta", {})
+    """Load a cached state without executing anything it may contain.
+
+    A pickle can run arbitrary code, and states are files people share, so only
+    tensors and plain data are accepted. States written by 2.0.0 also hold a
+    ``TorchVersion`` string, which is allowlisted.
+    """
+    allow = _safe_globals([torch.torch_version.TorchVersion]) if _safe_globals else nullcontext()
+    try:
+        with allow:
+            data = torch.load(path, map_location="cpu", weights_only=True)
+        return data["s"], data["activity"], data.get("meta", {})
+    except (pickle.UnpicklingError, RuntimeError, EOFError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"not a readable Isinglass state: {path}") from exc
 
 
 def save_preview(img: np.ndarray, path: Path, width: int = 480) -> None:

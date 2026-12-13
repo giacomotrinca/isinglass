@@ -173,3 +173,35 @@ def test_from_state_rejects_flags_it_cannot_honour(tmp_path, capsys, flag):
     with pytest.raises(SystemExit):
         _small(tmp_path, "b", "--from-state", str(tmp_path / "a.pt"), *flag)
     assert flag[0] in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["flat", "out"])
+def test_refuses_to_overwrite_without_force(tmp_path, capsys, monkeypatch, target):
+    where = ["--flat", "--name", "w", "--out-dir", str(tmp_path)]
+    if target == "out":
+        where = ["--out", str(tmp_path / "w.png")]
+    argv = ["--cpu", "--width", "96", "--height", "64", "--sweeps", "2", *where]
+    assert cli.main(argv) == 0
+    before = (tmp_path / "w.png").read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(cli, "_simulate", lambda *a: pytest.fail("simulated"))
+        with pytest.raises(SystemExit):
+            cli.main([*argv, "--seed", "2"])
+    assert "--force" in capsys.readouterr().err
+    assert (tmp_path / "w.png").read_bytes() == before
+    assert cli.main([*argv, "--seed", "2", "--force"]) == 0
+    assert (tmp_path / "w.png").read_bytes() != before
+
+
+def test_out_rejects_unsupported_image_formats(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--cpu", "--out", str(tmp_path / "x.jpg")])
+    assert ".jpg" in capsys.readouterr().err
+
+
+def test_odd_output_sizes_simulate_an_even_lattice(tmp_path):
+    argv = ["--cpu", "--width", "97", "--height", "65", "--sim-scale", "1.0", "--sweeps", "2"]
+    assert cli.main([*argv, "--out", str(tmp_path / "odd.png")]) == 0
+    meta = _meta(tmp_path, "odd")
+    assert (meta["width"], meta["height"]) == (97, 65)
+    assert meta["sim_width"] % 2 == 0 and meta["sim_height"] % 2 == 0

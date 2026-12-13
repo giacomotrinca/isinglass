@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from isinglass import model
@@ -50,3 +51,22 @@ def test_ea_runs():
     s = model.ea((24, 24), 1.5, 1.0, 0.3, 0.0, 6, 5, torch.device("cpu"), correlation=1.0)
     assert s.shape == (24, 24)
     assert set(torch.unique(s).tolist()) <= {-1.0, 1.0}
+
+
+def test_avalanche_activity_matches_returned_spins():
+    # Low disorder: one step overshoots the target, so the previous state wins.
+    s, activity = model.avalanche((64, 96), 0.8, -0.5, 32, 3, torch.device("cpu"), correlation=4.0)
+    assert torch.equal(activity > 0, s > 0)
+
+
+def test_cpu_dynamics_are_independent_of_the_quenched_field():
+    # Zero sweeps return the initial spins.
+    s = model.thermal((256, 256), 1.0, 1.0, 0.0, 0, 3, torch.device("cpu"))
+    h = model._correlated_noise((256, 256), 0.0, 3)
+    assert abs(float((s * h).mean())) < 0.02
+
+
+@pytest.mark.parametrize("shape", [(33, 32), (32, 33)])
+def test_checkerboard_rejects_odd_sides(shape):
+    with pytest.raises(ValueError, match="even"):
+        model.thermal(shape, 1.5, 0.3, 0.0, 1, 7, torch.device("cpu"))

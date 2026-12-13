@@ -6,11 +6,12 @@ Hamiltonian
 Three dynamics are provided:
 
 * :func:`avalanche` — T = 0 field ramp. Spins start all-down and the external
-  field H_ext is ramped upward; each step is relaxed to the unique ground state
-  via synchronous down→up flips. Because the ferromagnetic process is monotone,
+  field H_ext is ramped upward; each step is relaxed to the unique metastable
+  state reached from below via synchronous down→up flips. Because the ferromagnetic process is monotone,
   the no-passing (Middleton) theorem guarantees the fixed point is independent
   of update order. The bursts of flips between field steps are the avalanches
-  (Barkhausen crackling), and each site records log(1 + avalanche size).
+  (Barkhausen crackling), and each site records log(1 + n), with n the number
+  of spins flipped in its field step (simultaneous avalanches are pooled).
 
 * :func:`thermal` — finite-temperature Metropolis Monte Carlo, vectorized on the
   checkerboard sublattice. Δ = 0 and T = T_c ≈ 2.269 reproduces the clean 2D
@@ -70,6 +71,10 @@ def _parity_masks(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Checkerboard parity masks for synchronous sublattice updates."""
     H, W = shape
+    if H % 2 or W % 2:
+        # Across an odd periodic seam two neighbours share a parity and would
+        # flip together, which breaks detailed balance.
+        raise ValueError(f"checkerboard updates need even lattice sides, got {H}x{W}")
     grid = (
         torch.arange(H, device=device)[:, None]
         + torch.arange(W, device=device)[None, :]
@@ -99,6 +104,19 @@ def _correlated_noise(
         if std > 1e-8:
             h = h / std
     return h
+
+
+def _dynamics_generator(seed: int, device: torch.device) -> torch.Generator:
+    """RNG for the initial spins and the Metropolis draws.
+
+    The quenched disorder always comes from a CPU generator seeded with
+    ``seed``. On CPU the dynamics would replay that very stream and start from
+    spins correlated with the field, so it gets its own. CUDA uses a different
+    algorithm and is already independent.
+    """
+    if device.type == "cpu":
+        seed += 0x5EED1E55
+    return torch.Generator(device=device).manual_seed(seed)
 
 
 def _quenched_field(
@@ -212,12 +230,14 @@ def avalanche(
     Args:
         correlation: correlation length of the quenched field, in cells. 0 is
             the original white-noise disorder, which looks like speckle.
-        nucleate: start from a single up-spin at the centre instead of the
-            uniform down state; the ramp then grows a single seeded cluster.
+        nucleate: start with one up-spin at the centre instead of the uniform
+            down state. It seeds one cluster there; the disorder still
+            nucleates others elsewhere.
 
     Returns:
         s:        spin configuration (float32, {-1, +1}).
-        activity: log(1 + avalanche size) per flipped site, 0 elsewhere.
+        activity: log(1 + n) per flipped site, n being the flips in its field
+                  step; 0 where ``s`` is still down.
     """
     if disorder <= 0:
         raise ValueError("disorder must be > 0 in avalanche mode")
@@ -235,7 +255,7 @@ def avalanche(
     dh = (2.0 * margin) / ramp_steps
     max_iter = H + W  # lattice diameter: safe bound for front propagation
 
-    best_s = s.clone()
+    best_s, best_activity = s.clone(), activity.clone()
     best_err = float("inf")
 
     for _ in range(ramp_steps):
@@ -247,11 +267,11 @@ def avalanche(
         err = abs(m - target_m)
         if err < best_err:
             best_err = err
-            best_s = s.clone()
+            best_s, best_activity = s.clone(), activity.clone()
         if m >= target_m:
             break
 
-    return best_s, activity
+    return best_s, best_activity
 
 
 def thermal(
@@ -283,7 +303,7 @@ def thermal(
         raise ValueError("temperature must be > 0; use avalanche mode for T = 0")
 
     H, W = shape
-    gen = torch.Generator(device=device).manual_seed(seed)
+    gen = _dynamics_generator(seed, device)
     h = _quenched_field(shape, disorder, correlation, seed, device)
     bias = _focus_field(shape, focus, focus_radius, focus_center, device)
 
@@ -336,7 +356,7 @@ def ea(
         raise ValueError("temperature must be > 0")
 
     H, W = shape
-    gen = torch.Generator(device=device).manual_seed(seed)
+    gen = _dynamics_generator(seed, device)
 
     jr = j0 + j_sigma * _correlated_noise(shape, correlation, seed + 1)
     jd = j0 + j_sigma * _correlated_noise(shape, correlation, seed + 2)

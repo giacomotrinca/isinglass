@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
+from PIL import Image
 
 from . import __version__, colors, model, output, presets, render
 from ._paths import default_output_dir
@@ -267,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sweeps", type=int, default=None, help="Monte Carlo sweeps (thermal only)")
     ap.add_argument("--ramp-steps", type=int, default=None, help="field-ramp steps (avalanche only)")
     ap.add_argument("--target-m", type=float, default=None, help="target magnetization (avalanche only)")
-    ap.add_argument("--nucleate", dest="nucleate", action="store_true", default=None, help="start from a single up-spin (avalanche)")
+    ap.add_argument("--nucleate", dest="nucleate", action="store_true", default=None, help="seed one up-spin at the centre (avalanche)")
     ap.add_argument("--no-nucleate", dest="nucleate", action="store_false", help="start from the uniform down state")
     ap.add_argument("--seed", type=int, default=None, help=f"random seed (default {DEFAULT_SEED}, or the seed of --from-state)")
     ap.add_argument("--seed-scan", type=int, default=0, help="try N seeds, score low-resolution previews and pick the best")
@@ -285,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=str, default=None, help="exact output file, bypassing the organised layout")
     ap.add_argument("--format", choices=output.FORMATS, default="png")
     ap.add_argument("--quality", type=int, default=92, help="WebP quality (1-100)")
-    ap.add_argument("--force", action="store_true", help="overwrite an existing run")
+    ap.add_argument("--force", action="store_true", help="overwrite existing files (--flat and --out refuse to otherwise)")
     ap.add_argument("--no-state", action="store_true", help="do not cache the spin state")
     ap.add_argument("--no-preview", action="store_true", help="do not write a WebP preview")
     ap.add_argument("--json", action="store_true", help="print the run metadata as JSON")
@@ -320,7 +321,10 @@ def main(argv: list[str] | None = None) -> int:
         if clash:
             flags = ", ".join("--" + f.replace("_", "-") for f in clash)
             ap.error(f"{flags} cannot be combined with --from-state: the state is already simulated")
-        s, activity, saved = output.load_state(from_state)
+        try:
+            s, activity, saved = output.load_state(from_state)
+        except ValueError as exc:
+            ap.error(str(exc))
         state = (s, activity)
 
     pname = args.preset or saved.get("preset") or presets.DEFAULT_PRESET
@@ -416,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
             suffix = candidate.suffix.lower().lstrip(".")
             if suffix in output.FORMATS:
                 args.format = suffix
+            elif candidate.suffix.lower() in Image.registered_extensions():
+                ap.error(f"--out: cannot write .{suffix}, use {' or '.join('.' + f for f in output.FORMATS)}")
 
     device = torch.device("cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu")
 
@@ -436,6 +442,38 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     seed = args.seed if args.seed is not None else int(saved.get("seed", DEFAULT_SEED))
+    now = datetime.now().astimezone()
+    keep_state = args.style == "texture" and not from_state and not args.no_state
+
+    def plan(seed: int) -> output.RunPaths:
+        """Output paths for ``seed``; refuses to overwrite files without --force."""
+        paths = output.build_paths(
+            out_root,
+            preset=pname,
+            colors=",".join(color_names),
+            width=W,
+            height=H,
+            seed=seed,
+            fmt=args.format,
+            flat=args.flat,
+            name=args.name,
+            exact=exact,
+            when=now,
+            force=args.force,
+        )
+        if not keep_state:
+            paths.state = None
+        if args.no_preview:
+            paths.preview = None
+        if (paths.flat or paths.exact) and not args.force:
+            for path in (paths.image, paths.meta, paths.state, paths.preview):
+                if path is not None and path.exists():
+                    ap.error(f"{path} already exists; pass --force to overwrite")
+        return paths
+
+    # Planned before the work, so a name clash does not cost a simulation. A
+    # seed scan plans again once the winner, and so the file name, is known.
+    paths = plan(seed)
     t0 = time.perf_counter()
 
     if args.style == "material":
@@ -459,8 +497,9 @@ def main(argv: list[str] | None = None) -> int:
             sim_time = 0.0
             label = f"state · {from_state.name}"
         else:
-            sim_w = max(32, round(W * sim_scale))
-            sim_h = max(32, round(H * sim_scale))
+            # Even sides: the periodic checkerboard needs them.
+            sim_w = max(32, 2 * round(W * sim_scale / 2))
+            sim_h = max(32, 2 * round(H * sim_scale / 2))
             if args.seed_scan > 1:
                 seed = _seed_scan(
                     count=args.seed_scan,
@@ -476,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
                     device=device,
                     base_seed=seed,
                 )
+                paths = plan(seed)
             t1 = time.perf_counter()
             s, activity = _simulate((sim_h, sim_w), model_name, mode, phys, seed, device)
             sim_time = time.perf_counter() - t1
@@ -492,7 +532,6 @@ def main(argv: list[str] | None = None) -> int:
     sim_w = int(s.shape[1]) if s is not None else W
     m = float(s.mean()) if s is not None else 0.0
 
-    now = datetime.now().astimezone()
     meta = {
         "schema": 1,
         "app": "isinglass",
@@ -515,31 +554,12 @@ def main(argv: list[str] | None = None) -> int:
         "physics": phys,
         "look": look,
         "device": str(device),
-        "torch": torch.__version__,
+        "torch": str(torch.__version__),
         "timing_s": {"sim": round(sim_time, 3), "render": round(render_time, 3), "total": round(total, 3)},
         "metrics": {k: round(float(v), 5) for k, v in metrics.items()},
         "magnetization": round(m, 5),
         "state_input": str(from_state) if from_state else None,
     }
-
-    paths = output.build_paths(
-        out_root,
-        preset=pname,
-        colors=",".join(color_names),
-        width=W,
-        height=H,
-        seed=seed,
-        fmt=args.format,
-        flat=args.flat,
-        name=args.name,
-        exact=exact,
-        when=now,
-        force=args.force,
-    )
-    if args.no_state:
-        paths.state = None
-    if args.no_preview:
-        paths.preview = None
 
     meta = output.save_run(
         img,
@@ -547,8 +567,8 @@ def main(argv: list[str] | None = None) -> int:
         paths,
         fmt=args.format,
         quality=args.quality,
-        s=s if (s is not None and not args.no_state and not from_state) else None,
-        activity=activity if (activity is not None and not args.no_state and not from_state) else None,
+        s=s if keep_state else None,
+        activity=activity if keep_state else None,
     )
 
     if args.json:

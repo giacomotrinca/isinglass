@@ -18,7 +18,7 @@ Real output at 1280×720. Each preview links to the full PNG.
 | [![Obsidian field with one glowing ember core](examples/ossidiana.webp)](examples/ossidiana.png) | [![Faceted T=0 avalanche domains as glowing islands](examples/fiamma.webp)](examples/fiamma.png) |
 | `--preset ossidiana` | `--preset fiamma` |
 
-| Ash above T<sub>c</sub> | Random-bond glass |
+| Ash near T<sub>c</sub> | Random-bond glass |
 |:---:|:---:|
 | [![Fine grey ash texture with a soft bright region](examples/cenere.webp)](examples/cenere.png) | [![Blue roughened domain walls from bond disorder](examples/vetro.webp)](examples/vetro.png) |
 | `--preset cenere` | `--preset vetro` |
@@ -76,8 +76,8 @@ Seven recipes live in [`isinglass/presets.toml`](isinglass/presets.toml). A pres
 | Preset | Physics | Character |
 |---|---|---|
 | `ossidiana` *(default)* | RFIM · thermal, T=1.15, Δ=0.22, ξ=6 | Cold obsidian field, one warm focal domain, sparse walls |
-| `fiamma` | RFIM · avalanche, Δ=1.2, ξ=8 | T=0 islands faceted by the lattice, frozen at the coercive field |
-| `cenere` | RFIM · thermal, T=2.05, Δ=0.55, ξ=2 | Fine ash above T<sub>c</sub>, held together by correlated disorder |
+| `fiamma` | RFIM · avalanche, Δ=1.2, ξ=8 | T=0 islands faceted by the lattice, stopped at m ≈ −0.25 |
+| `cenere` | RFIM · thermal, T=2.05, Δ=0.55, ξ=2 | Fine ash just below the clean T<sub>c</sub>, held together by correlated disorder |
 | `vetro` | Edwards–Anderson · thermal, J<sub>0</sub>=1, σ=0.45 | Roughened domain walls from bond disorder, no avalanches |
 | `isole` | RFIM · avalanche, Δ=1.1, ξ=6 | Minority islands in a majority sea, stopped at m ≈ −0.4 |
 | `caos` | RFIM · avalanche, Δ=2.6, ξ=1.5 | Strong disorder, fragmented stained-glass chaos |
@@ -154,7 +154,9 @@ Useful output flags:
 | `--json` | Print the run metadata as JSON |
 | `--from-state PATH` | Render a cached state instead of simulating |
 
-`--flat` writes an image, a `.json` sidecar and an `.pt` state next to it. `--out` writes exactly the path you give it.
+`--flat` writes an image, a `.json` sidecar and an `.pt` state next to it. `--out` writes the image to exactly the path you give it (`.png` or `.webp`), with the same sidecars. Both refuse to overwrite existing files unless you pass `--force`.
+
+State files are loaded as plain data, never as code, so a `.pt` from someone else is safe to open.
 
 A cached state is enough to iterate on the look. Physics, preset, seed, colours and look default to the saved run; look and colour flags override them, `--preset` swaps in another preset's look, and physics flags are rejected because the state is already simulated:
 
@@ -207,7 +209,7 @@ Physics   --disorder Δ                           quenched-field width
           --field H                              uniform external field
           --j0 J0  --j-std σ                     Edwards–Anderson bonds
           --sweeps N  --ramp-steps N  --target-m M
-          --nucleate                             start from one up-spin
+          --nucleate                             seed one up-spin at the centre
 Look      --colors A[,B,...]                     one or more themes
           --mix {clouds,gradient,radial,angular,zones}
           --style {texture,material}
@@ -223,7 +225,7 @@ Info      --list-colors  --list-presets  --version  --cpu
 
 The quenched field, Edwards–Anderson bonds and render grain come from CPU generators seeded by `--seed`. The same seed gives the same disorder across machines and PyTorch versions. The Monte Carlo stream uses the device RNG, so the same seed reproduces a frame on the same GPU and PyTorch version; a different GPU architecture may produce a different spin configuration.
 
-`--sim-scale 1.0` is the honest one-spin-per-pixel mode. Lower values simulate fewer spins and upsample the lattice, which is faster and gives larger domains, at the cost of fine detail. The default presets use 0.5 to 0.6.
+`--sim-scale 1.0` is the honest one-spin-per-pixel mode. Lower values simulate fewer spins and upsample the lattice, which is faster and gives larger domains, at the cost of fine detail. Most presets use 0.5 to 0.6; `vetro` and `caos` use 1.0.
 
 At 4K the lattice holds 8.3 million spins. A CUDA GPU is recommended; the CPU fallback works but is slow. The renderer keeps several float32 fields at output resolution, so memory scales with the output size, not with the simulation size.
 

@@ -18,7 +18,7 @@
 #    sweeps        = Monte Carlo sweeps (thermal only).
 #    ramp_steps    = field-ramp steps (avalanche only).
 #    target_m      = target magnetization (avalanche only, 0 = coercive).
-#    nucleate      = start from a single up-spin (avalanche only).
+#    nucleate      = seed one up-spin at the centre (avalanche only).
 #
 #  Look:
 #    colors, mix, sim_scale, exposure, bloom, wall_width, grain, vignette
@@ -46,7 +46,7 @@ wall_width = 1.2
 grain = 0.006
 vignette = 0.34
 
-# A single seeded avalanche: a radial flower of flipped spins in a cold sea.
+# Faceted T=0 islands around a seeded centre, in a cold sea.
 [fiamma]
 mode = "avalanche"
 disorder = 1.20
@@ -63,7 +63,7 @@ wall_width = 0.85
 grain = 0.006
 vignette = 0.36
 
-# Above T_c: fine, ash-like grain, kept coherent by correlated disorder.
+# Just below the clean T_c: fine, ash-like grain, kept coherent by correlated disorder.
 [cenere]
 mode = "thermal"
 temperature = 2.05

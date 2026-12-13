@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import torch
 
-from ..filters import gaussian_blur, normalized, smoothstep
+from ..filters import gaussian_blur, smoothstep
 
 
 def aces(x: torch.Tensor) -> torch.Tensor:
@@ -49,7 +49,10 @@ def vignette_field(shape: tuple[int, int], strength: float, device: torch.device
 def low_freq_noise(
     shape: tuple[int, int], seed: int, device: torch.device, scale: int = 18
 ) -> torch.Tensor:
-    """Deterministic low-frequency field, generated small and upsampled."""
+    """Deterministic low-frequency field in [0, 1], centred on 0.5.
+
+    Generated small and upsampled.
+    """
     H, W = shape
     gh = max(2, H // scale)
     gw = max(2, W // scale)
@@ -59,7 +62,10 @@ def low_freq_noise(
     up = torch.nn.functional.interpolate(
         small.view(1, 1, gh, gw), size=(H, W), mode="bilinear", align_corners=False
     ).view(H, W)
-    return normalized(up, 0.995)
+    # The field is signed: scale by a robust amplitude and shift, so that the
+    # negative half is kept instead of being clipped to a flat zero.
+    amplitude = torch.quantile(up.abs().flatten(), 0.995).clamp(min=1e-8)
+    return (0.5 + 0.5 * up / amplitude).clamp(0.0, 1.0)
 
 
 def add_grain(
@@ -96,15 +102,10 @@ def finish(
     grain: float,
     seed: int,
     dither: bool = True,
-    auto_exposure: bool = False,
 ) -> tuple[torch.Tensor, dict]:
     """HDR linear → sRGB uint8 image plus a small metrics dictionary."""
     H, W = hdr.shape[:2]
     device = hdr.device
-    if auto_exposure and hdr.numel():
-        probe = hdr.flatten()[::11]
-        p = float(torch.quantile(probe, 0.985))
-        exposure = exposure * min(max(0.95 / max(p, 0.06), 0.35), 2.8)
     x = hdr * exposure
     x = x + bloom(x, bloom_strength, bloom_threshold)
     x = x * vignette_field((H, W), vignette, device).unsqueeze(-1)

@@ -2,6 +2,7 @@ import numpy as np
 import torch
 
 from isinglass import colors, render
+from isinglass.render.post import low_freq_noise
 
 
 def _palette(shape, device="cpu"):
@@ -39,3 +40,10 @@ def test_render_material():
     img, metrics = render.render_material(pal, seed=2, grain=0.0)
     assert img.shape == (48, 64, 3)
     assert "L_mean" in metrics
+
+
+def test_low_freq_noise_is_centred_and_not_clipped():
+    x = low_freq_noise((360, 640), 5, torch.device("cpu"), scale=3)
+    assert 0.0 <= float(x.min()) and float(x.max()) <= 1.0
+    assert abs(float(x.mean()) - 0.5) < 0.05
+    assert float((x == 0).float().mean()) < 0.01

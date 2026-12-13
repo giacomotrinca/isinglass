@@ -139,13 +139,6 @@ def load_themes() -> dict[str, dict]:
     return themes
 
 
-def theme_colors(name: str) -> dict:
-    themes = load_themes()
-    if name not in themes:
-        raise ValueError(f"unknown colour theme: {name!r}")
-    return themes[name]
-
-
 def ramp_lut(stops: list[tuple[int, int, int]], size: int = LUT_SIZE) -> np.ndarray:
     """Dense linear-RGB lookup table sampled from an sRGB ramp in OKLab."""
     srgb = np.asarray(stops, dtype=np.float64) / 255.0

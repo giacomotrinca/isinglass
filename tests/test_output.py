@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from isinglass import output
@@ -106,3 +107,36 @@ def test_contact_sheet(tmp_path):
     out = output.contact_sheet(paths, tmp_path / "sheet.webp", cols=2, thumb_w=80)
     assert out.exists()
     assert out.stat().st_size > 0
+
+
+def test_exact_dotted_names_do_not_share_sidecars(tmp_path):
+    def paths(name):
+        return output.build_paths(
+            tmp_path, preset="x", colors="y", width=1, height=1, seed=1, exact=tmp_path / name
+        )
+
+    assert paths("f.v1.png").meta.name == "f.v1.json"
+    assert paths("f.v2.png").state.name == "f.v2.pt"
+    assert paths("f.v3").preview.name == "f.v3.preview.webp"
+
+
+def test_load_state_accepts_states_from_2_0_0(tmp_path):
+    if not hasattr(torch.serialization, "safe_globals"):
+        pytest.skip("needs torch >= 2.5")
+    s = torch.ones((4, 4))
+    output.save_state(s, s, {"torch": torch.__version__}, tmp_path / "old.pt")
+    assert output.load_state(tmp_path / "old.pt")[2]["torch"] == str(torch.__version__)
+
+
+def test_load_state_never_executes_code(tmp_path):
+    marker = tmp_path / "executed"
+
+    class Payload:
+        def __reduce__(self):
+            return (Path.touch, (marker,))
+
+    s = torch.ones((4, 4))
+    torch.save({"s": s, "activity": s, "meta": Payload()}, tmp_path / "bad.pt")
+    with pytest.raises(ValueError, match="not a readable"):
+        output.load_state(tmp_path / "bad.pt")
+    assert not marker.exists()
