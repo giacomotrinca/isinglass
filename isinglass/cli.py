@@ -15,6 +15,7 @@ import torch
 
 from . import __version__, colors, model, output, presets, render
 from ._paths import default_output_dir
+from .filters import resize
 
 RESOLUTIONS = {
     "hd": (1280, 720),
@@ -27,6 +28,15 @@ MIN_HD = (1280, 720)
 MODES = ("thermal", "avalanche")
 MODELS = ("rfim", "ea")
 SCAN_WIDTH = 640
+DEFAULT_SEED = 1337
+
+# Flags that describe the simulation itself. A cached state already fixes them,
+# so they are rejected together with --from-state instead of being ignored.
+PHYSICS_FLAGS = (
+    "model", "mode", "disorder", "correlation", "j0", "j_std", "temperature",
+    "temp_gradient", "focus", "focus_radius", "focus_x", "focus_y", "field",
+    "sweeps", "ramp_steps", "target_m", "nucleate", "sim_scale",
+)
 
 
 def detect_native() -> tuple[int, int]:
@@ -143,6 +153,21 @@ def _simulate(
     )
 
 
+def _validate_physics(model_name: str, mode: str, phys: dict) -> None:
+    """Reject parameters the dynamics cannot run with, before any work is done."""
+    if mode == "avalanche":
+        if phys["disorder"] <= 0:
+            raise ValueError("--disorder must be > 0 in avalanche mode")
+        if phys["ramp_steps"] < 1:
+            raise ValueError("--ramp-steps must be at least 1")
+        return
+    if phys["temperature"] <= 0:
+        hint = "; use --mode avalanche for T = 0" if model_name == "rfim" else ""
+        raise ValueError(f"--temperature must be > 0{hint}")
+    if phys["sweeps"] < 0:
+        raise ValueError("--sweeps must be >= 0")
+
+
 def _score(metrics: dict) -> float:
     target_wall = 0.085
     return (
@@ -161,17 +186,25 @@ def _seed_scan(
     mode: str,
     phys: dict,
     palette_factory,
+    sim_size: tuple[int, int],
     out_size: tuple[int, int],
     render_kwargs: dict,
     out_root: Path,
     device: torch.device,
     base_seed: int,
 ) -> int:
-    """Try several seeds at preview resolution, return the best one."""
+    """Try several seeds, return the best one.
+
+    Each seed is simulated on the same lattice as the final frame, because the
+    disorder realisation depends on the lattice shape as well as on the seed:
+    a smaller lattice would score an unrelated configuration. Only the render is
+    done at preview size. Progress goes to stderr, so ``--json`` stays parseable.
+    """
     out_h, out_w = out_size
     w = min(SCAN_WIDTH, out_w)
     h = max(2, round(w * out_h / out_w))
-    print(f"Seed scan: {count} seeds at {w}x{h} …")
+    sim_h, sim_w = sim_size
+    print(f"Seed scan: {count} seeds, lattice {sim_w}x{sim_h}, preview {w}x{h} …", file=sys.stderr)
     scored: list[tuple[float, int, dict]] = []
     with tempfile.TemporaryDirectory(prefix="isinglass-scan-") as tmp:
         thumb_items: list[tuple[Path, str]] = []
@@ -179,7 +212,11 @@ def _seed_scan(
         for i in range(count):
             seed = base_seed + i
             t0 = time.perf_counter()
-            s, activity = _simulate((h, w), model_name, mode, phys, seed, device)
+            s, activity = _simulate(sim_size, model_name, mode, phys, seed, device)
+            if sim_w > w:
+                # Area-average: bilinear decimation of ±1 spins would alias.
+                s = resize(s, (h, w), mode="area")
+                activity = resize(activity, (h, w), mode="area")
             pal = palette_factory((h, w), seed)
             img, metrics = render.render_texture(s, activity, pal, seed=seed, **render_kwargs)
             score = _score(metrics)
@@ -189,12 +226,13 @@ def _seed_scan(
             thumb_items.append((path, f"s{seed}  wall={metrics['wall_density']:.3f}  L={metrics['L_mean']:.2f}"))
             print(
                 f"  seed {seed}: score {score:+.3f} · walls {metrics['wall_density']:.3f} "
-                f"· L {metrics['L_mean']:.2f} · {time.perf_counter() - t0:.1f}s"
+                f"· L {metrics['L_mean']:.2f} · {time.perf_counter() - t0:.1f}s",
+                file=sys.stderr,
             )
         best_score, best_seed, _ = max(scored, key=lambda x: x[0])
         sheet = out_root / "sheets" / f"{datetime.now().strftime('%Y-%m-%d')}__{output.slug(preset_name)}__seed-scan.webp"
         output.contact_sheet(thumb_items, sheet)
-        print(f"  best seed: {best_seed} (score {best_score:+.3f}) → {sheet}")
+        print(f"  best seed: {best_seed} (score {best_score:+.3f}) → {sheet}", file=sys.stderr)
     return best_seed
 
 
@@ -231,10 +269,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--target-m", type=float, default=None, help="target magnetization (avalanche only)")
     ap.add_argument("--nucleate", dest="nucleate", action="store_true", default=None, help="start from a single up-spin (avalanche)")
     ap.add_argument("--no-nucleate", dest="nucleate", action="store_false", help="start from the uniform down state")
-    ap.add_argument("--seed", type=int, default=1337)
-    ap.add_argument("--seed-scan", type=int, default=0, help="try N seeds at low resolution and pick the best")
+    ap.add_argument("--seed", type=int, default=None, help=f"random seed (default {DEFAULT_SEED}, or the seed of --from-state)")
+    ap.add_argument("--seed-scan", type=int, default=0, help="try N seeds, score low-resolution previews and pick the best")
     ap.add_argument("--sim-scale", type=float, default=None, help="simulate at this fraction of the output size (default 0.6)")
-    ap.add_argument("--from-state", type=str, default=None, help="render a cached state instead of simulating")
+    ap.add_argument("--from-state", type=str, default=None, help="render a cached state; preset, physics, look, colours and seed default to the saved run")
     ap.add_argument("--exposure", type=float, default=None)
     ap.add_argument("--bloom", type=float, default=None)
     ap.add_argument("--wall-width", type=float, default=None)
@@ -261,16 +299,49 @@ def main(argv: list[str] | None = None) -> int:
         _list_presets()
         return 0
 
-    pname = args.preset or presets.DEFAULT_PRESET
+    if (args.width is None) != (args.height is None):
+        ap.error("--width and --height must be given together")
+    if args.width is not None and min(args.width, args.height) < 1:
+        ap.error("--width and --height must be positive")
+    if not 1 <= args.quality <= 100:
+        ap.error("--quality must be between 1 and 100")
+
+    from_state = Path(args.from_state).expanduser() if args.from_state else None
+    state: tuple[torch.Tensor, torch.Tensor] | None = None
+    saved: dict = {}
+    if from_state:
+        if not from_state.exists():
+            ap.error(f"state file not found: {from_state}")
+        if args.seed_scan:
+            ap.error("--seed-scan cannot be combined with --from-state")
+        if args.style == "material":
+            ap.error("--style material does not use a spin state; drop --from-state")
+        clash = [f for f in PHYSICS_FLAGS if getattr(args, f) is not None]
+        if clash:
+            flags = ", ".join("--" + f.replace("_", "-") for f in clash)
+            ap.error(f"{flags} cannot be combined with --from-state: the state is already simulated")
+        s, activity, saved = output.load_state(from_state)
+        state = (s, activity)
+
+    pname = args.preset or saved.get("preset") or presets.DEFAULT_PRESET
     try:
         p = presets.get_preset(pname)
     except ValueError as exc:
-        ap.error(str(exc))
+        # The saved run carries its own parameters, so it survives the removal
+        # of its preset; a name typed by the user does not get that leniency.
+        if args.preset or not saved:
+            ap.error(str(exc))
+        p = {}
+    if saved and not args.preset:
+        # Re-render the saved look; an explicit --preset swaps in its own.
+        p = {**p, **saved.get("look", {})}
+        if saved.get("mix"):
+            p["mix"] = saved["mix"]
 
-    model_name = args.model or p.get("model", "rfim")
+    model_name = args.model or saved.get("model") or p.get("model", "rfim")
     if model_name not in MODELS:
         ap.error(f"unknown model: {model_name}")
-    mode = args.mode or p.get("mode", "thermal")
+    mode = args.mode or saved.get("mode") or p.get("mode", "thermal")
     if mode not in MODES:
         ap.error(f"unknown mode: {mode}")
     if model_name == "ea" and mode == "avalanche":
@@ -297,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
         "target_m": pick("target_m", float(p.get("target_m", 0.0))),
         "nucleate": pick("nucleate", bool(p.get("nucleate", False))),
     }
+    # What was simulated is a fact of the state, whatever preset styles it.
+    phys.update(saved.get("physics", {}))
     look = {
         "exposure": pick("exposure", float(p.get("exposure", 1.0))),
         "bloom": pick("bloom", float(p.get("bloom", 0.4))),
@@ -308,11 +381,25 @@ def main(argv: list[str] | None = None) -> int:
     if not 0.05 <= sim_scale <= 1.0:
         ap.error("--sim-scale must be between 0.05 and 1.0")
 
-    color_names = (
-        [n.strip() for n in args.colors.split(",") if n.strip()]
-        if args.colors
-        else [p.get("colors", "ossidiana")]
-    )
+    if args.style == "texture" and not from_state:
+        try:
+            _validate_physics(model_name, mode, phys)
+        except ValueError as exc:
+            ap.error(str(exc))
+
+    if args.colors:
+        color_names = [n.strip() for n in args.colors.split(",") if n.strip()]
+    elif saved.get("colors") and not args.preset:
+        color_names = list(saved["colors"])
+    else:
+        color_names = [p.get("colors", "ossidiana")]
+    themes = colors.load_themes()
+    unknown = [n for n in color_names if n not in themes]
+    if unknown or not color_names:
+        ap.error(
+            f"unknown colour theme: {', '.join(unknown) or repr(args.colors)}. "
+            f"Available: {', '.join(sorted(themes))}"
+        )
     mix_mode = args.mix or p.get("mix", "clouds")
 
     W, H = resolve_resolution(args.resolution, args.width, args.height)
@@ -331,11 +418,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.format = suffix
 
     device = torch.device("cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu")
-    from_state = Path(args.from_state).expanduser() if args.from_state else None
-    if from_state and not from_state.exists():
-        ap.error(f"state file not found: {from_state}")
-    if args.seed_scan and from_state:
-        ap.error("--seed-scan cannot be combined with --from-state")
 
     def palette_factory(shape: tuple[int, int], seed: int) -> colors.Palette:
         return colors.resolve_palette(color_names, shape, mix_mode, seed, device)
@@ -353,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         "clean": model_name == "rfim" and mode == "thermal",
     }
 
-    seed = args.seed
+    seed = args.seed if args.seed is not None else int(saved.get("seed", DEFAULT_SEED))
     t0 = time.perf_counter()
 
     if args.style == "material":
@@ -371,10 +453,8 @@ def main(argv: list[str] | None = None) -> int:
         sim_time = 0.0
         label = f"material · {','.join(color_names)}"
     else:
-        if from_state:
-            s, activity, _ = output.load_state(from_state)
-            s = s.to(device)
-            activity = activity.to(device)
+        if state is not None:
+            s, activity = (t.to(device) for t in state)
             sim_w, sim_h = int(s.shape[1]), int(s.shape[0])
             sim_time = 0.0
             label = f"state · {from_state.name}"
@@ -389,11 +469,12 @@ def main(argv: list[str] | None = None) -> int:
                     mode=mode,
                     phys=phys,
                     palette_factory=palette_factory,
+                    sim_size=(sim_h, sim_w),
                     out_size=(H, W),
                     render_kwargs=render_kwargs,
                     out_root=out_root,
                     device=device,
-                    base_seed=args.seed,
+                    base_seed=seed,
                 )
             t1 = time.perf_counter()
             s, activity = _simulate((sim_h, sim_w), model_name, mode, phys, seed, device)
@@ -430,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         "height": H,
         "sim_width": sim_w,
         "sim_height": sim_h,
-        "sim_scale": 1.0 if from_state else sim_scale,
+        "sim_scale": saved.get("sim_scale", 1.0) if from_state else sim_scale,
         "physics": phys,
         "look": look,
         "device": str(device),

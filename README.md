@@ -2,7 +2,7 @@
 
 <img src="assets/readme/hero.svg" width="100%" alt="Isinglass: statistical mechanics, cast in glass. A 64 by 64 RFIM lattice with domain walls drawn as molten-glass filaments.">
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea43f)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/giacomotrinca/isinglass?color=FF6A1F)](https://github.com/giacomotrinca/isinglass/releases)
@@ -43,7 +43,7 @@ Three regimes share the same pipeline. Finite-temperature Metropolis gives criti
 
 ## Quickstart
 
-Requires Python 3.10+ and PyTorch 2.0+. A CUDA GPU is optional.
+Requires Python 3.11+ and PyTorch 2.0+. A CUDA GPU is optional.
 
 ```bash
 git clone https://github.com/giacomotrinca/isinglass.git
@@ -156,7 +156,7 @@ Useful output flags:
 
 `--flat` writes an image, a `.json` sidecar and an `.pt` state next to it. `--out` writes exactly the path you give it.
 
-A cached state is enough to iterate on the look:
+A cached state is enough to iterate on the look. Physics, preset, seed, colours and look default to the saved run; look and colour flags override them, `--preset` swaps in another preset's look, and physics flags are rejected because the state is already simulated:
 
 ```bash
 isinglass --from-state ~/Pictures/isinglass/2026-12-10/143205__ossidiana__ossidiana__2560x1440__s1337/state.pt \
@@ -165,14 +165,14 @@ isinglass --from-state ~/Pictures/isinglass/2026-12-10/143205__ossidiana__ossidi
 
 ## Seed scan
 
-`--seed-scan N` simulates N seeds at 640 px wide, scores each frame on wall density, mean luminance and clipping, keeps a contact sheet, and renders the winner at the requested resolution.
+`--seed-scan N` simulates N seeds on the same lattice as the final frame, renders a preview at 640 px wide, scores it on wall density, mean luminance and clipping, keeps a contact sheet, and renders the winner at the requested resolution.
 
 ```bash
 isinglass --preset ossidiana --seed-scan 8
 isinglass --preset fiamma --seed-scan 12 --resolution qhd
 ```
 
-The contact sheet lands in `sheets/`. The scorer is a heuristic, not a guarantee. Look at the sheet and pick a seed by eye when the heuristic disagrees.
+Each seed costs one full simulation; only the render is cheaper. Progress is printed to stderr, so `--json` output stays parseable. The contact sheet lands in `sheets/`. The scorer is a heuristic, not a guarantee. Look at the sheet and pick a seed by eye when the heuristic disagrees.
 
 ## Physics
 
