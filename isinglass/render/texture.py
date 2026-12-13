@@ -150,9 +150,9 @@ def render_texture(
         vertical = 1.08 - 0.20 * y
 
         hdr = color * (shade * ao * vertical).unsqueeze(-1)
-        hdr = hdr + palette.color_at(1.0) * spec.unsqueeze(-1) * 0.30
+        hdr = hdr + palette.sample(1.0) * spec.unsqueeze(-1) * 0.30
         halo = normalized(gaussian_blur(wall, 16.0), 0.995)
-        hdr = hdr + palette.color_at(0.72) * halo.unsqueeze(-1) * 0.06
+        hdr = hdr + palette.sample(0.72) * halo.unsqueeze(-1) * 0.06
 
         img, metrics = finish(
             hdr,

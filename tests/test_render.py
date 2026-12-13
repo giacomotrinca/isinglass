@@ -47,3 +47,17 @@ def test_low_freq_noise_is_centred_and_not_clipped():
     assert 0.0 <= float(x.min()) and float(x.max()) <= 1.0
     assert abs(float(x.mean()) - 0.5) < 0.05
     assert float((x == 0).float().mean()) < 0.01
+
+
+def test_wall_glow_follows_the_local_theme():
+    # One vertical wall per half: red theme on the left, cyan on the right.
+    H, W = 64, 128
+    s = torch.ones((H, W))
+    s[:, 32:96] = -1
+    pal = colors.resolve_palette(["red", "cyan"], (H, W), "gradient", 3, torch.device("cpu"))
+    pal.theme_index = torch.zeros((H, W), dtype=torch.long)
+    pal.theme_frac = (torch.arange(W) >= W // 2).float().expand(H, W)
+    img, _ = render.render_texture(s, torch.zeros_like(s), pal, seed=5, bloom=0.0, grain=0.0)
+    left, right = (img[:, x : x + 8].astype(float).mean((0, 1)) for x in (38, 82))
+    assert left[0] > left[2]  # halo beside the red wall is red
+    assert right[2] > right[0]  # halo beside the cyan wall is cyan

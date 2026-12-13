@@ -39,7 +39,7 @@ def test_palette_single_theme_is_constant():
     a = pal.sample(0.25)
     b = pal.sample(0.25)
     assert torch.allclose(a, b)
-    assert torch.allclose(pal.color_at(0.25), a[0, 0])
+    assert torch.allclose(a, a[0, 0].expand_as(a))
 
 
 def test_ramp_lut_endpoints():

@@ -249,16 +249,6 @@ class Palette:
         c1 = self.luts[theme, i0 + 1]
         return c0 + (c1 - c0) * frac
 
-    def color_at(self, u: float) -> torch.Tensor:
-        """Constant colour for a scalar level (used by the material style)."""
-        K = self.luts.shape[1]
-        pos = min(max(u, 0.0), 1.0) * (K - 1)
-        i0 = min(int(pos), K - 2)
-        frac = pos - i0
-        c0 = self.luts[0, i0]
-        c1 = self.luts[0, i0 + 1]
-        return c0 + (c1 - c0) * frac
-
 
 def resolve_palette(
     names: list[str],
